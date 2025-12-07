@@ -1,12 +1,11 @@
-import { auth, isFirebaseConfigured } from '@/firebase';
+import AsyncStorage from '@react-native-async-storage/async-storage';
 import { useRouter } from 'expo-router';
-import { createUserWithEmailAndPassword, signInWithEmailAndPassword, updateProfile } from 'firebase/auth';
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { ActivityIndicator, Alert, Image, StyleSheet, Text, TextInput, TouchableOpacity, View } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 
-const BACKGROUND = '#1c201cff';
-const FOREGROUND = '#F4D97A';
+const FOREGROUND = '#010701ff';
+const BACKGROUND = '#D4E8E0';
 
 export const unstable_settings = { headerShown: false } as const;
 
@@ -19,7 +18,7 @@ export default function AuthScreen() {
     const [confirm, setConfirm] = useState('');
 
     const [loading, setLoading] = useState(false);
-    const firebaseReady = isFirebaseConfigured();
+    const [errors, setErrors] = useState<{ name?: string; email?: string; password?: string; confirm?: string }>({});
 
     const showPopup = (title: string, message: string, onClose?: () => void) => {
         Alert.alert(title, message, [{ text: 'OK', onPress: onClose }], { cancelable: false });
@@ -33,51 +32,109 @@ export default function AuthScreen() {
         return value.length >= 6;
     };
 
-    const canSubmitLogin = () => validateEmail(email) && validatePassword(password);
+    // Real-time validation for login
+    const validateLoginFields = () => {
+        const newErrors: { email?: string; password?: string } = {};
+        
+        if (!email.trim()) {
+            newErrors.email = 'Email is required';
+        } else if (!validateEmail(email)) {
+            newErrors.email = 'Invalid email format';
+        }
+        
+        if (!password) {
+            newErrors.password = 'Password is required';
+        } else if (!validatePassword(password)) {
+            newErrors.password = 'Password must be at least 6 characters';
+        }
+        
+        setErrors(newErrors);
+        return Object.keys(newErrors).length === 0;
+    };
 
-    const canSubmitSignup = () => name.trim().length > 0 && validateEmail(email) && validatePassword(password) && password === confirm;
+    // Real-time validation for signup
+    const validateSignupFields = () => {
+        const newErrors: { name?: string; email?: string; password?: string; confirm?: string } = {};
+        
+        if (!name.trim()) {
+            newErrors.name = 'Name is required';
+        }
+        
+        if (!email.trim()) {
+            newErrors.email = 'Email is required';
+        } else if (!validateEmail(email)) {
+            newErrors.email = 'Invalid email format';
+        }
+        
+        if (!password) {
+            newErrors.password = 'Password is required';
+        } else if (!validatePassword(password)) {
+            newErrors.password = 'Password must be at least 6 characters';
+        }
+        
+        if (!confirm) {
+            newErrors.confirm = 'Please confirm your password';
+        } else if (password !== confirm) {
+            newErrors.confirm = 'Passwords do not match';
+        }
+        
+        setErrors(newErrors);
+        return Object.keys(newErrors).length === 0;
+    };
+
+    // Update errors as user types
+    useEffect(() => {
+        if (tab === 'login') {
+            if (email || password) {
+                validateLoginFields();
+            }
+        } else {
+            if (name || email || password || confirm) {
+                validateSignupFields();
+            }
+        }
+    }, [email, password, name, confirm, tab]);
 
     const onSubmit = async () => {
-        setLoading(true);
-        if (!isFirebaseConfigured()) {
-            showPopup('Configuration Error', 'Firebase is not configured. Please fill in firebase.ts with your project configuration.');
-            setLoading(false);
+        // Validate before submit
+        const isValid = tab === 'login' ? validateLoginFields() : validateSignupFields();
+        
+        if (!isValid) {
             return;
         }
+
+        setLoading(true);
+        
         try {
-            if (tab === 'login') {
-                if (!canSubmitLogin()) {
-                    showPopup('Invalid Credentials', 'Please enter a valid email and password (min 6 characters).');
-                    setLoading(false);
+            // Local-only auth: store users in AsyncStorage under `users` key.
+            const usersRaw = await AsyncStorage.getItem('users');
+            const users = usersRaw ? JSON.parse(usersRaw) : {};
+
+            if (tab === 'signup') {
+                // Prevent duplicate accounts
+                if (users[email]) {
+                    showPopup('Error', 'An account with this email already exists.');
                     return;
                 }
-                if (!auth || !auth.app) throw new Error('Firebase auth is not initialized');
-                await signInWithEmailAndPassword(auth, email.trim(), password);
-                showPopup('Success', 'Account login successfully.', () => router.replace('/(tabs)/index'));
+
+                // Save user locally
+                users[email] = { password, displayName: name };
+                await AsyncStorage.setItem('users', JSON.stringify(users));
+                await AsyncStorage.setItem('current_user', JSON.stringify({ email, displayName: name }));
+                showPopup('Account Created', 'Account created Successfully.', () => router.replace('/welcome'));
             } else {
-                if (!canSubmitSignup()) {
-                    showPopup('Invalid Details', 'Please provide a name, valid email and matching passwords (min 6 characters).');
-                    setLoading(false);
+                // Login: verify against local store
+                const user = users[email];
+                if (!user || user.password !== password) {
+                    showPopup('Error', 'Invalid email or password.');
                     return;
                 }
-                if (!auth || !auth.app) throw new Error('Firebase auth is not initialized');
-                const userCredential = await createUserWithEmailAndPassword(auth, email.trim(), password);
-                // Set display name in profile
-                if (userCredential?.user) {
-                    await updateProfile(userCredential.user, { displayName: name.trim() }).catch(() => {});
-                }
-                showPopup('Success', 'Account created successfully.', () => router.replace('/(tabs)/index'));
+                await AsyncStorage.setItem('current_user', JSON.stringify({ email, displayName: user.displayName || '' }));
+                showPopup('Signed In', 'Welcome back!', () => router.replace('/welcome'));
             }
         } catch (error: any) {
-            // Provide friendly messages for common Firebase Auth errors
-            const code = error?.code || '';
-            let message = 'Authentication failed';
-            if (code.includes('auth/invalid-email')) message = 'Invalid email address';
-            else if (code.includes('auth/user-not-found')) message = 'No user found with this email';
-            else if (code.includes('auth/wrong-password')) message = 'Incorrect password';
-            else if (code.includes('auth/email-already-in-use')) message = 'Email already in use';
-            else if (error?.message) message = error.message;
-            showPopup('Authentication Error', message);
+            console.error('Authentication (local) error:', error);
+            showPopup('Error', error?.message || 'Authentication failed');
         } finally {
             setLoading(false);
         }
@@ -85,13 +142,9 @@ export default function AuthScreen() {
 
     return (
         <SafeAreaView style={[styles.container, { backgroundColor: BACKGROUND }]}>
-            {!firebaseReady ? (
-                <View style={styles.configWarning}>
-                    <Text style={styles.configWarningText}>Firebase is not configured — the sign-in and sign-up will not work. Please configure firebase.ts</Text>
-                </View>
-            ) : null}
             <View style={styles.header}>
-                <Image source={require('@/assets/images/authlogo.png')} style={styles.logo} resizeMode="contain" />
+                <Image source={require('@/assets/images/authlogo.png')} style={styles.headerLogo} resizeMode="contain" />
+                <Text style={styles.headerSubtitle}>Personalized skalp diagnostics powered by on-device AI.</Text>
             </View>
 
             <View style={styles.tabRow}>
@@ -111,12 +164,13 @@ export default function AuthScreen() {
                             placeholder="Enter your email"
                             placeholderTextColor="#8FA79A"
                             keyboardType="email-address"
-                            style={styles.input}
+                            style={[styles.input, errors.email && styles.inputError]}
                             value={email}
                             onChangeText={setEmail}
                             autoCapitalize="none"
                             accessibilityLabel="Email"
                         />
+                        {errors.email && <Text style={styles.errorText}>{errors.email}</Text>}
                     </View>
                     <View style={styles.field}>
                         <Text style={styles.inputLabel}>Password</Text>
@@ -124,18 +178,19 @@ export default function AuthScreen() {
                             placeholder="Enter your password"
                             placeholderTextColor="#8FA79A"
                             secureTextEntry
-                            style={styles.input}
+                            style={[styles.input, errors.password && styles.inputError]}
                             value={password}
                             onChangeText={setPassword}
                             autoCapitalize="none"
                             accessibilityLabel="Password"
                         />
+                        {errors.password && <Text style={styles.errorText}>{errors.password}</Text>}
                     </View>
                     <TouchableOpacity
-                        style={[styles.submitButton, loading || !canSubmitLogin() ? styles.submitDisabled : null]}
+                        style={[styles.submitButton, loading && styles.submitLoading]}
                         onPress={onSubmit}
                         activeOpacity={0.9}
-                        disabled={loading || !canSubmitLogin()}
+                        disabled={loading}
                     >
                         {loading ? <ActivityIndicator color={BACKGROUND} /> : <Text style={styles.submitText}>Sign In</Text>}
                     </TouchableOpacity>
@@ -147,11 +202,12 @@ export default function AuthScreen() {
                         <TextInput
                             placeholder="Enter your name"
                             placeholderTextColor="#8FA79A"
-                            style={styles.input}
+                            style={[styles.input, errors.name && styles.inputError]}
                             value={name}
                             onChangeText={setName}
                             accessibilityLabel="Your name"
                         />
+                        {errors.name && <Text style={styles.errorText}>{errors.name}</Text>}
                     </View>
                     <View style={styles.field}>
                         <Text style={styles.inputLabel}>Email</Text>
@@ -159,12 +215,13 @@ export default function AuthScreen() {
                             placeholder="Enter your email"
                             placeholderTextColor="#8FA79A"
                             keyboardType="email-address"
-                            style={styles.input}
+                            style={[styles.input, errors.email && styles.inputError]}
                             value={email}
                             onChangeText={setEmail}
                             autoCapitalize="none"
                             accessibilityLabel="Email"
                         />
+                        {errors.email && <Text style={styles.errorText}>{errors.email}</Text>}
                     </View>
                     <View style={styles.field}>
                         <Text style={styles.inputLabel}>Password</Text>
@@ -172,12 +229,13 @@ export default function AuthScreen() {
                             placeholder="Enter your password"
                             placeholderTextColor="#8FA79A"
                             secureTextEntry
-                            style={styles.input}
+                            style={[styles.input, errors.password && styles.inputError]}
                             value={password}
                             onChangeText={setPassword}
                             autoCapitalize="none"
                             accessibilityLabel="Password"
                         />
+                        {errors.password && <Text style={styles.errorText}>{errors.password}</Text>}
                     </View>
                     <View style={styles.field}>
                         <Text style={styles.inputLabel}>Confirm Password</Text>
@@ -185,18 +243,19 @@ export default function AuthScreen() {
                             placeholder="Confirm your password"
                             placeholderTextColor="#8FA79A"
                             secureTextEntry
-                            style={styles.input}
+                            style={[styles.input, errors.confirm && styles.inputError]}
                             value={confirm}
                             onChangeText={setConfirm}
                             autoCapitalize="none"
                             accessibilityLabel="Confirm password"
                         />
+                        {errors.confirm && <Text style={styles.errorText}>{errors.confirm}</Text>}
                     </View>
                     <TouchableOpacity
-                        style={[styles.submitButton, loading || !canSubmitSignup() ? styles.submitDisabled : null]}
+                        style={[styles.submitButton, loading && styles.submitLoading]}
                         onPress={onSubmit}
                         activeOpacity={0.9}
-                        disabled={loading || !canSubmitSignup()}
+                        disabled={loading}
                     >
                         {loading ? <ActivityIndicator color={BACKGROUND} /> : <Text style={styles.submitText}>Sign Up</Text>}
                     </TouchableOpacity>
@@ -217,41 +276,40 @@ export default function AuthScreen() {
 
 const styles = StyleSheet.create({
     container: { flex: 1, justifyContent: 'flex-start' },
-    header: { height: 140, alignItems: 'center', justifyContent: 'center', backgroundColor: BACKGROUND },
-    logo: { width: 96, height: 96 },
-    tabRow: { flexDirection: 'row', margin: 16, borderRadius: 8, backgroundColor: FOREGROUND, padding: 6 },
+    header: { height: 160, alignItems: 'center', justifyContent: 'center', backgroundColor: BACKGROUND, paddingHorizontal: 24 },
+    headerLogo: { width: 110, height: 110, tintColor: FOREGROUND },
+    headerSubtitle: { marginTop: 8, fontSize: 16, color: '#2c382f', textAlign: 'center' },
+    tabRow: { flexDirection: 'row', margin: 16, borderRadius: 8, backgroundColor: FOREGROUND, padding: 6, marginTop: 0, marginVertical: 8 },
     tabButton: { flex: 1, paddingVertical: 10, alignItems: 'center', borderRadius: 6 },
     tabActive: { backgroundColor: BACKGROUND, },
     tabText: { color: BACKGROUND },
     tabTextActive: { color: FOREGROUND, fontWeight: '700' },
-    form: { padding: 16, gap: 8 },
+    form: { padding: 16, gap: 8, flex: 1 },
     submitButton: { marginTop: 16, backgroundColor: FOREGROUND, height: 44, borderRadius: 8, alignItems: 'center', justifyContent: 'center' },
-    submitText: { color: BACKGROUND, fontWeight: '700' },
-    submitDisabled: { opacity: 0.6 },
-    errorText: { color: '#FFB3AB', marginTop: 8 },
+    submitText: { color: BACKGROUND, fontWeight: '700', fontSize: 16 },
+    submitLoading: { opacity: 0.7 },
+    errorText: { color: '#FF6B6B', marginTop: 6, fontSize: 12, fontWeight: '500' },
     footer: { alignItems: 'center', marginTop: 12 },
-    footerText: { color: '#C9D4CB' },
-    footerAction: { color: '#fff', fontWeight: '700' },
+    footerText: { color: '#010701ff' },
+    footerAction: { color: '#010701ff', fontWeight: '700' },
     field: { marginBottom: 12, width: '100%' },
-    inputLabel: { color: '#C9D4CB', fontSize: 13, marginBottom: 6 },
+    inputLabel: { color: '#010701ff', fontSize: 13, marginBottom: 6 },
     input: {
         backgroundColor: 'white',
         height: 52,
         borderRadius: 10,
         paddingHorizontal: 16,
         color: '#222',
-        borderWidth: 0,
+        borderWidth: 1.5,
+        borderColor: 'transparent',
         shadowColor: '#000',
         shadowOffset: { width: 0, height: 4 },
         shadowOpacity: 0.06,
         shadowRadius: 6,
         elevation: 1,
     },
-    configWarning: {
-        backgroundColor: '#fff3da',
-        padding: 10,
-        margin: 12,
-        borderRadius: 6,
+    inputError: {
+        borderColor: '#FF6B6B',
+        backgroundColor: '#fff5f5',
     },
-    configWarningText: { color: '#5a3b00', textAlign: 'center' },
 });

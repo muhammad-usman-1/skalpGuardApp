@@ -1,149 +1,332 @@
-import { auth } from '@/firebase';
+import { Feather } from '@expo/vector-icons';
 import AsyncStorage from '@react-native-async-storage/async-storage';
+import { useFocusEffect } from '@react-navigation/native';
 import { useRouter } from 'expo-router';
-import { deleteUser, signOut, updateProfile } from 'firebase/auth';
-import React, { useEffect, useState } from 'react';
-import { Alert, StyleSheet, Switch, Text, TextInput, TouchableOpacity, View } from 'react-native';
+import React, { useCallback, useState } from 'react';
+import { ActivityIndicator, Alert, StyleSheet, Text, TextInput, TouchableOpacity, View } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
+
+const SURFACE = '#D4E8E0';
+const CARD = '#e9f5ef';
+const PRIMARY = '#102313';
+const CTA = '#010701ff';
 
 export default function ProfileScreen() {
   const router = useRouter();
   const [name, setName] = useState('');
-  const [language, setLanguage] = useState('English');
-  const [consent, setConsent] = useState(false);
+  const [email, setEmail] = useState('');
+  const [password, setPassword] = useState('');
+  const [originalEmail, setOriginalEmail] = useState('');
+  const [initializing, setInitializing] = useState(true);
+  const [processing, setProcessing] = useState(false);
+  const [logoutLoading, setLogoutLoading] = useState(false);
+  const [isEditing, setIsEditing] = useState(false);
 
-  useEffect(() => {
-    if (auth.currentUser) {
-      setName(auth.currentUser.displayName || '');
+  const loadProfile = useCallback(async () => {
+    setInitializing(true);
+    try {
+      const currentRaw = await AsyncStorage.getItem('current_user');
+      const usersRaw = await AsyncStorage.getItem('users');
+      const users = usersRaw ? JSON.parse(usersRaw) : {};
+      if (currentRaw) {
+        try {
+          const current = JSON.parse(currentRaw);
+          const savedEmail = current.email || '';
+          setEmail(savedEmail);
+          setOriginalEmail(savedEmail);
+          setName(current.displayName || '');
+          if (savedEmail && users[savedEmail]?.password) {
+            setPassword(users[savedEmail].password);
+          }
+        } catch {
+          // ignore malformed json
+        }
+      }
+    } finally {
+      setInitializing(false);
     }
-    // Load consent from storage
-    AsyncStorage.getItem('consent').then(value => setConsent(value === 'true'));
   }, []);
 
-  const handleSaveProfile = async () => {
-    if (auth.currentUser) {
-      try {
-        await updateProfile(auth.currentUser, { displayName: name });
-        Alert.alert('Success', 'Profile updated');
-      } catch (error) {
-        Alert.alert('Error', error.message);
-      }
-    }
-  };
+  useFocusEffect(
+    useCallback(() => {
+      loadProfile();
+    }, [loadProfile])
+  );
 
-  const handleLogout = async () => {
+  const handleUpdateProfile = async () => {
+    if (!name.trim() || !email.trim() || !password.trim()) {
+      Alert.alert('Missing details', 'Please provide name, email, and password.');
+      return;
+    }
+    setProcessing(true);
     try {
-      await signOut(auth);
-      router.replace('/auth');
-    } catch (error) {
-      Alert.alert('Error', error.message);
+      const usersRaw = await AsyncStorage.getItem('users');
+      const users = usersRaw ? JSON.parse(usersRaw) : {};
+      if (originalEmail && originalEmail !== email && users[originalEmail]) {
+        delete users[originalEmail];
+      }
+      users[email] = { ...(users[email] || {}), password, displayName: name };
+      await AsyncStorage.setItem('users', JSON.stringify(users));
+      const currentPayload = { email, displayName: name };
+      await AsyncStorage.setItem('current_user', JSON.stringify(currentPayload));
+      setOriginalEmail(email);
+      Alert.alert('Profile updated', 'Your profile has been saved.');
+      setIsEditing(false);
+    } catch (error: any) {
+      Alert.alert('Error', error?.message || 'Failed to update profile.');
+    } finally {
+      setProcessing(false);
     }
   };
 
   const handleDeleteAccount = async () => {
-    Alert.alert(
-      'Delete Account',
-      'Are you sure? This will remove your data from the device and server.',
-      [
-        { text: 'Cancel', style: 'cancel' },
-        {
-          text: 'Delete',
-          style: 'destructive',
-          onPress: async () => {
-            try {
-              if (auth.currentUser) {
-                await deleteUser(auth.currentUser);
-              }
-              // Clear local data
-              await AsyncStorage.clear();
-              router.replace('/auth');
-            } catch (error) {
-              Alert.alert('Error', error.message);
+    Alert.alert('Delete account', 'Are you sure you want to delete your account?', [
+      { text: 'Cancel', style: 'cancel' },
+      {
+        text: 'Delete',
+        style: 'destructive',
+        onPress: async () => {
+          setProcessing(true);
+          try {
+            const usersRaw = await AsyncStorage.getItem('users');
+            const users = usersRaw ? JSON.parse(usersRaw) : {};
+            if (email && users[email]) {
+              delete users[email];
+              await AsyncStorage.setItem('users', JSON.stringify(users));
             }
-          },
+            await AsyncStorage.removeItem('current_user');
+            router.replace('/auth');
+          } catch (error: any) {
+            Alert.alert('Error', error?.message || 'Unable to delete account.');
+          } finally {
+            setProcessing(false);
+          }
         },
-      ]
-    );
+      },
+    ]);
   };
 
-  const toggleConsent = async (value) => {
-    setConsent(value);
-    await AsyncStorage.setItem('consent', value.toString());
+  const handleLogout = () => {
+    Alert.alert('Log out', 'Are you sure you want to log out?', [
+      { text: 'Cancel', style: 'cancel' },
+      {
+        text: 'Log out',
+        style: 'destructive',
+        onPress: async () => {
+          setLogoutLoading(true);
+          try {
+            await AsyncStorage.removeItem('current_user');
+            router.replace('/auth');
+          } catch (error: any) {
+            Alert.alert('Error', error?.message || 'Unable to log out.');
+          } finally {
+            setLogoutLoading(false);
+          }
+        },
+      },
+    ]);
   };
+
+  const handleBack = () => router.back();
 
   return (
-    <SafeAreaView style={styles.container}>
-      <View style={styles.content}>
-        <Text style={styles.title}>Profile</Text>
-        <TextInput
-          style={styles.input}
-          placeholder="Name"
-          value={name}
-          onChangeText={setName}
-        />
-        <TextInput
-          style={styles.input}
-          placeholder="Language"
-          value={language}
-          onChangeText={setLanguage}
-        />
-        <View style={styles.consent}>
-          <Text>Consent for uploads/review</Text>
-          <Switch value={consent} onValueChange={toggleConsent} />
+    <SafeAreaView style={styles.safeArea}>
+      <View style={styles.screen}>
+        <View style={styles.headerRow}>
+          <TouchableOpacity style={styles.circleButton} onPress={handleBack} accessibilityLabel="Go back">
+            <Feather name="arrow-left" size={18} color={PRIMARY} />
+          </TouchableOpacity>
+          <Text style={styles.headerTitle}>My Profile</Text>
+          <View style={styles.actionIcons}>
+            <TouchableOpacity
+              style={styles.iconButton}
+              onPress={() => setIsEditing(true)}
+              accessibilityLabel="Edit profile">
+              <Feather name="edit-3" size={18} color={PRIMARY} />
+            </TouchableOpacity>
+            <TouchableOpacity
+              style={[styles.iconButton, styles.iconButtonSpacer]}
+              onPress={handleDeleteAccount}
+              accessibilityLabel="Delete profile">
+              <Feather name="trash-2" size={18} color={PRIMARY} />
+            </TouchableOpacity>
+          </View>
         </View>
-        <TouchableOpacity style={styles.button} onPress={handleSaveProfile}>
-          <Text style={styles.buttonText}>Save Profile</Text>
-        </TouchableOpacity>
-        <TouchableOpacity style={styles.button} onPress={handleLogout}>
-          <Text style={styles.buttonText}>Logout</Text>
-        </TouchableOpacity>
-        <TouchableOpacity style={[styles.button, styles.deleteButton]} onPress={handleDeleteAccount}>
-          <Text style={styles.buttonText}>Delete Account</Text>
-        </TouchableOpacity>
+
+        {initializing ? (
+          <View style={styles.loaderBlock}>
+            <ActivityIndicator color={PRIMARY} />
+          </View>
+        ) : (
+          <>
+            <View style={styles.formCard}>
+              <View>
+                <Text style={styles.fieldLabel}>Full Name</Text>
+              <TextInput
+                  placeholder="Full Name"
+                  placeholderTextColor="#6d7a71"
+                  style={styles.input}
+                  value={name}
+                  onChangeText={setName}
+                  editable={isEditing}
+                />
+              </View>
+              <View>
+                <Text style={styles.fieldLabel}>Email</Text>
+              <TextInput
+                  placeholder="Email"
+                  placeholderTextColor="#6d7a71"
+                  style={styles.input}
+                  value={email}
+                  onChangeText={setEmail}
+                  keyboardType="email-address"
+                  autoCapitalize="none"
+                  editable={isEditing}
+                />
+              </View>
+              <View>
+                <Text style={styles.fieldLabel}>Password</Text>
+              <TextInput
+                  placeholder="Password"
+                  placeholderTextColor="#6d7a71"
+                  style={styles.input}
+                  value={password}
+                  onChangeText={setPassword}
+                  autoCapitalize="none"
+                  secureTextEntry
+                  editable={isEditing}
+                />
+              </View>
+            </View>
+
+            <TouchableOpacity
+              style={[styles.updateButton, (!isEditing || processing) && styles.updateButtonDisabled]}
+              onPress={handleUpdateProfile}
+              disabled={!isEditing || processing}
+            >
+              {processing ? <ActivityIndicator color="#f2f4f0" /> : <Text style={styles.updateText}>Update</Text>}
+            </TouchableOpacity>
+
+            <TouchableOpacity
+              style={[styles.logoutButton, logoutLoading && styles.logoutButtonDisabled]}
+              onPress={handleLogout}
+              disabled={logoutLoading}
+              accessibilityLabel="Log out"
+            >
+              {logoutLoading ? (
+                <ActivityIndicator color={CTA} />
+              ) : (
+                <Text style={styles.logoutText}>Log out</Text>
+              )}
+            </TouchableOpacity>
+          </>
+        )}
       </View>
     </SafeAreaView>
   );
 }
 
 const styles = StyleSheet.create({
-  container: {
+  safeArea: {
     flex: 1,
-    backgroundColor: '#f5f5f5',
+    backgroundColor: SURFACE,
   },
-  content: {
+  screen: {
     flex: 1,
     padding: 20,
   },
-  title: {
-    fontSize: 24,
-    fontWeight: 'bold',
-    marginBottom: 20,
+  headerRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    marginBottom: 24,
+  },
+  circleButton: {
+    width: 44,
+    height: 44,
+    borderRadius: 22,
+    backgroundColor: CARD,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  headerTitle: {
+    fontSize: 20,
+    fontWeight: '700',
+    color: PRIMARY,
+  },
+  actionIcons: {
+    flexDirection: 'row',
+    alignItems: 'center',
+  },
+  iconButton: {
+    width: 32,
+    height: 32,
+    borderRadius: 8,
+    backgroundColor: CARD,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  iconButtonSpacer: {
+    marginLeft: 12,
+  },
+  formCard: {
+    backgroundColor: CARD,
+    borderRadius: 26,
+    padding: 12,
   },
   input: {
-    borderWidth: 1,
-    borderColor: '#ccc',
-    padding: 10,
-    marginBottom: 10,
-    borderRadius: 5,
+    backgroundColor: '#f5fbf7',
+    borderRadius: 20,
+    paddingHorizontal: 20,
+    height: 56,
+    fontSize: 15,
+    color: PRIMARY,
+    marginVertical: 6,
   },
-  consent: {
-    flexDirection: 'row',
-    justifyContent: 'space-between',
+  fieldLabel: {
+    color: '#4c5a51',
+    fontSize: 13,
+    marginLeft: 6,
+    marginBottom: 4,
+    fontWeight: '600',
+  },
+  updateButton: {
+    height: 58,
+    borderRadius: 18,
+    backgroundColor: CTA,
     alignItems: 'center',
-    marginBottom: 20,
+    justifyContent: 'center',
+    marginTop: 24,
   },
-  button: {
-    backgroundColor: '#007bff',
-    padding: 15,
-    borderRadius: 5,
-    marginBottom: 10,
-    alignItems: 'center',
+  updateButtonDisabled: {
+    opacity: 0.5,
   },
-  deleteButton: {
-    backgroundColor: '#dc3545',
-  },
-  buttonText: {
-    color: '#fff',
+  updateText: {
+    color: '#f2f4f0',
     fontSize: 16,
+    fontWeight: '700',
+  },
+  logoutButton: {
+    height: 54,
+    borderRadius: 18,
+    borderWidth: 1,
+    borderColor: CTA,
+    alignItems: 'center',
+    justifyContent: 'center',
+    marginTop: 12,
+    backgroundColor: '#ffffff',
+  },
+  logoutButtonDisabled: {
+    opacity: 0.6,
+  },
+  logoutText: {
+    color: CTA,
+    fontSize: 15,
+    fontWeight: '700',
+  },
+  loaderBlock: {
+    flex: 1,
+    alignItems: 'center',
+    justifyContent: 'center',
   },
 });

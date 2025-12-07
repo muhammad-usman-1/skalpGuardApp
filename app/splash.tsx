@@ -3,7 +3,7 @@ import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { Animated, Image, StyleSheet, Text, TouchableOpacity } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 
-const BACKGROUND = '#F4D97A';
+const BACKGROUND = '#D4E8E0';
 const FOREGROUND = '#010701ff';
 
 export default function SplashScreen() {
@@ -50,6 +50,7 @@ export default function SplashScreen() {
   }, [showDetails, detailOpacity, detailTranslate]);
 
   const handleContinue = () => {
+    // Always go to auth screen - let auth screen handle the rest
     router.replace('/auth');
   };
 
@@ -98,7 +99,7 @@ const styles = StyleSheet.create({
     alignItems: 'center',
   },
   initialTitle: {
-    fontSize: 42,
+    fontSize: 50,
     fontWeight: '800',
     color: FOREGROUND,
     fontFamily: 'Times New Roman',
@@ -120,7 +121,8 @@ const styles = StyleSheet.create({
     tintColor: FOREGROUND,
   },
   subtitle: {
-    fontSize: 28,
+    marginTop: 12,
+    fontSize: 34,
     fontWeight: '700',
     color: FOREGROUND,
     fontFamily: 'Times New Roman',
