@@ -21,7 +21,12 @@ export default function RootLayout() {
       <Stack initialRouteName="splash" screenOptions={{ headerShown: false }}>
         <Stack.Screen name="splash" />
         <Stack.Screen name="auth" />
-        <Stack.Screen name="(tabs)" />
+        <Stack.Screen name="signup-name" options={{ gestureEnabled: false }} />
+        <Stack.Screen name="signup-password" options={{ gestureEnabled: false }} />
+        <Stack.Screen name="signup-profile" options={{ gestureEnabled: false }} />
+        <Stack.Screen name="login-password" />
+        <Stack.Screen name="welcome" options={{ gestureEnabled: false }} />
+        <Stack.Screen name="(tabs)" options={{ gestureEnabled: false }} />
         <Stack.Screen name="modal" />
       </Stack>
       <StatusBar style="auto" />

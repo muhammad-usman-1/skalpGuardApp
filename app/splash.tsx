@@ -3,8 +3,8 @@ import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { Animated, Image, StyleSheet, Text, TouchableOpacity } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 
-const BACKGROUND = '#D4E8E0';
-const FOREGROUND = '#010701ff';
+const BACKGROUND = '#FAD979';
+const FOREGROUND = '#344225';
 
 export default function SplashScreen() {
   const router = useRouter();

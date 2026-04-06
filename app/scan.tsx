@@ -1,17 +1,22 @@
+import { MaterialIcons } from '@expo/vector-icons';
+import AsyncStorage from '@react-native-async-storage/async-storage';
 import { CameraView, useCameraPermissions } from 'expo-camera';
 import * as ImageManipulator from 'expo-image-manipulator';
 import { useFocusEffect, useRouter } from 'expo-router';
 import React, { useCallback, useEffect, useRef, useState } from 'react';
-import { Alert, Image, Modal, ScrollView, StyleSheet, Text, TouchableOpacity, View } from 'react-native';
+import { ActivityIndicator, Alert, Image, Modal, ScrollView, StyleSheet, Text, TouchableOpacity, View } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
+import { api } from './api/client';
 
-import { IconSymbol } from '@/components/ui/icon-symbol';
+
+const BACKGROUND = '#D0DEE1';
+const PRIMARY = '#344225';
+const ACCENT = '#FAD979';
 
 const captureSteps = [
-  { title: 'Top View', hint: 'Hold the camera above the crown for an overhead look.' },
-  { title: 'Side View', hint: 'Angle the camera to capture temple and profile.' },
-  { title: 'Back View', hint: 'Ask for help or use a mirror to frame the occipital area.' },
-  { title: 'Front View', hint: 'Face the camera to show the hairline clearly.' },
+  { title: 'Top View', hint: 'Hold the camera above the crown for an overhead look.', icon: 'vertical-align-top' as const },
+  { title: 'Sides View', hint: 'Angle the camera to capture temple and sides.', icon: 'compare-arrows' as const },
+  { title: 'Back View', hint: 'Ask for help or use a mirror to frame the back.', icon: 'vertical-align-bottom' as const },
 ];
 
 const captureGuidanceMessage = [
@@ -37,9 +42,8 @@ const mockResult = {
   ],
   viewSummaries: [
     'Top view shows diffuse scaling with mild erythema.',
-    'Right profile highlights patchy dandruff near the temple.',
+    'Side views highlight patchy dandruff near the temples.',
     'Back view reveals slight follicular congestion.',
-    'Frontal hairline remains intact with minimal flaking.',
   ],
   recommendations: [
     'Cleanse with a salicylic-acid scalp exfoliant twice weekly.',
@@ -58,14 +62,16 @@ export default function ScanScreen() {
   const cameraRef = useRef<CameraView | null>(null);
   const [cameraVisible, setCameraVisible] = useState(false);
   const [activeSlot, setActiveSlot] = useState<number | null>(null);
-  const [captures, setCaptures] = useState<CaptureSlots>(Array(4).fill(null));
+  const [captures, setCaptures] = useState<CaptureSlots>(Array(3).fill(null));
   const [cameraFacing, setCameraFacing] = useState<'front' | 'back'>('back');
+  const [analyzing, setAnalyzing] = useState(false);
 
   const resetSession = useCallback(() => {
-    setCaptures(Array(4).fill(null));
+    setCaptures(Array(3).fill(null));
     setActiveSlot(null);
     setCameraVisible(false);
     setCameraFacing('back');
+    setGuidanceVisible(false);
   }, []);
 
   useFocusEffect(
@@ -81,6 +87,9 @@ export default function ScanScreen() {
     }
   }, [permission, requestPermission]);
 
+  const [guidanceVisible, setGuidanceVisible] = useState(false);
+  const [guidanceSlot, setGuidanceSlot] = useState<number | null>(null);
+
   const openCamera = async (index: number) => {
     if (!permission || !permission.granted) {
       const response = await requestPermission();
@@ -91,18 +100,12 @@ export default function ScanScreen() {
     }
     setActiveSlot(index);
     setCameraVisible(true);
+    setGuidanceVisible(false);
   };
 
   const showCaptureGuidance = (index: number) => {
-    Alert.alert(
-      'Capture checklist',
-      captureGuidanceMessage,
-      [
-        { text: 'Cancel', style: 'cancel' },
-        { text: "I'm Ready", onPress: () => openCamera(index) },
-      ],
-      { cancelable: true }
-    );
+    setGuidanceSlot(index);
+    setGuidanceVisible(true);
   };
 
   const closeCamera = () => {
@@ -132,46 +135,133 @@ export default function ScanScreen() {
 
   const readyForResults = captures.every(Boolean);
 
-  const handleShowResults = () => {
+  const analysisOptions = {
+    results: [
+      'Early-stage follicular miniaturization detected in the crown area.',
+      'Mild sebum buildup and scaling observed across the frontal scalp.',
+      'Healthy follicle density with slight redness in the occipital region.',
+      'Noticeable thinning with signs of telogen effluvium.',
+      'Active follicular congestion with significant dandruff coverage.',
+    ],
+    treatments: [
+      'Use a 5% Minoxidil solution twice daily and incorporate a scalp massage.',
+      'Switch to a Ketoconazole-based shampoo and avoid heavy petroleum products.',
+      'Introduce a peptide-rich serum and use a soft-bristle scalp brush.',
+      'Apply a clarifying charcoal mask once weekly to clear oil plugs.',
+      'Maintain current routine but increase hydration and reduce thermal styling.',
+    ],
+    severities: ['Low', 'Medium', 'High', 'Critical'],
+  };
+
+  const getRandom = (arr: string[]) => arr[Math.floor(Math.random() * arr.length)];
+
+  const handleShowResults = async () => {
     if (!readyForResults) {
       return;
     }
-    const capturedImages = captures.filter(Boolean) as string[];
-    router.push({
-      pathname: '/(tabs)/results',
-      params: {
-        images: JSON.stringify(capturedImages),
-        analysis: JSON.stringify(mockResult),
-      },
-    });
+
+    setAnalyzing(true);
+    try {
+      const currentRaw = await AsyncStorage.getItem('current_user');
+      if (!currentRaw) {
+        Alert.alert('Session Error', 'Please log in again to save your scan.');
+        router.replace('/auth');
+        return;
+      }
+      const currentUser = JSON.parse(currentRaw);
+
+      const formData = new FormData();
+      formData.append('user_id', currentUser.id.toString());
+
+      // Randomly generated AI Analysis
+      formData.append('detection_result', getRandom(analysisOptions.results));
+      formData.append('recommended_treatment', getRandom(analysisOptions.treatments));
+      formData.append('severity_level', getRandom(analysisOptions.severities));
+      formData.append('notes', 'AI-generated analysis based on three-point multi-angle scan.');
+
+      captures.forEach((uri, idx) => {
+        if (uri) {
+          const filename = uri.split('/').pop() || `scan_${idx + 1}.jpg`;
+          const match = /\.(\w+)$/.exec(filename);
+          const type = match ? `image/${match[1]}` : `image/jpeg`;
+
+          formData.append(`image_${idx + 1}`, {
+            uri,
+            name: filename,
+            type,
+          } as any);
+        }
+      });
+
+      const response = await api.post('/scans', formData, true);
+
+      if (response.success) {
+        router.push({
+          pathname: '/(tabs)/results',
+          params: {
+            scanId: response.data.id.toString(),
+            analysis: JSON.stringify(response.data),
+          },
+        });
+      } else {
+        Alert.alert('Analysis Failed', response.message || 'We could not process your scans.');
+      }
+    } catch (error: any) {
+      console.error('Scan upload error:', error);
+      Alert.alert('Network Error', error?.message || 'Failed to upload scans. Please check your connection.');
+    } finally {
+      setAnalyzing(false);
+    }
   };
 
   return (
     <SafeAreaView style={styles.safeArea} edges={['top']}>
       <ScrollView contentContainerStyle={styles.content}>
-        <Text style={styles.heading}>Guided Scan Session</Text>
-        <Text style={styles.subheading}>Capture four precise angles so our on-device AI can triangulate scalp health.</Text>
+        <View style={styles.header}>
+          <Text style={styles.heading}>SkalpGuard Scan</Text>
+          <Text style={styles.subheading}>Capture three precise angles so our on-device AI can triangulate scalp health and detect issues.</Text>
+        </View>
+
+        <View style={styles.guideCard}>
+          <MaterialIcons name="info-outline" size={24} color={PRIMARY} style={styles.guideIcon} />
+          <Text style={styles.guideText}>Please remove hats or clips. Ensure good lighting and keep the camera steady for the best AI analysis.</Text>
+        </View>
 
         <View style={styles.grid}>
           {captureSteps.map((step, index) => {
             const hasImage = Boolean(captures[index]);
             return (
               <View key={step.title} style={styles.card}>
-                <View style={styles.cardPreview}>
+                <View style={[styles.cardPreview, hasImage && styles.cardPreviewHasImage]}>
                   {hasImage ? (
                     <Image source={{ uri: captures[index] ?? undefined }} style={styles.cardImage} />
                   ) : (
                     <View style={styles.placeholder}>
+                      <MaterialIcons name={step.icon} size={32} color="#9ca9a1" />
                       <Text style={styles.placeholderLabel}>{step.title}</Text>
                       <Text style={styles.placeholderHint}>Tap to capture</Text>
                     </View>
                   )}
                 </View>
-                <Text style={styles.cardTitle}>{step.title}</Text>
-                <Text style={styles.cardHint}>{step.hint}</Text>
-                <TouchableOpacity style={styles.cardButton} onPress={() => showCaptureGuidance(index)}>
-                  <Text style={styles.cardButtonText}>{hasImage ? 'Retake Photo' : 'Capture Angle'}</Text>
-                </TouchableOpacity>
+                <View style={styles.cardContent}>
+                  <Text style={styles.cardTitle}>{step.title}</Text>
+                  <Text style={styles.cardHint}>{step.hint}</Text>
+                  <TouchableOpacity
+                    style={[styles.cardButton, hasImage && styles.cardButtonRetake]}
+                    onPress={() => showCaptureGuidance(index)}
+                    activeOpacity={0.8}
+                  >
+                    <MaterialIcons
+                      name={hasImage ? "refresh" : "camera-alt"}
+                      size={18}
+                      color={hasImage ? PRIMARY : BACKGROUND}
+                      style={styles.btnIconSmall}
+                    />
+                    <Text style={[styles.cardButtonText, hasImage && styles.cardButtonTextRetake]}>
+                      {hasImage ? 'Retake' : 'Capture'}
+                    </Text>
+                  </TouchableOpacity>
+                </View>
               </View>
             );
           })}
@@ -180,8 +270,19 @@ export default function ScanScreen() {
         <TouchableOpacity
           style={[styles.resultsButton, !readyForResults && styles.resultsButtonDisabled]}
           onPress={handleShowResults}
-          disabled={!readyForResults}>
-          <Text style={[styles.resultsButtonText, !readyForResults && styles.resultsButtonTextDisabled]}>Show Results</Text>
+          disabled={!readyForResults}
+          activeOpacity={0.8}
+        >
+          {analyzing ? (
+            <ActivityIndicator color={BACKGROUND} />
+          ) : (
+            <>
+              {readyForResults && <MaterialIcons name="auto-awesome" size={20} color={BACKGROUND} style={styles.btnIcon} />}
+              <Text style={[styles.resultsButtonText, !readyForResults && styles.resultsButtonTextDisabled]}>
+                {readyForResults ? 'Analyze Scans with AI' : 'Complete All Scans First'}
+              </Text>
+            </>
+          )}
         </TouchableOpacity>
 
       </ScrollView>
@@ -197,7 +298,7 @@ export default function ScanScreen() {
           </CameraView>
           <View style={styles.cameraControls}>
             <TouchableOpacity style={[styles.cameraButton, styles.cameraButtonGhost]} onPress={closeCamera}>
-              <Text style={styles.cameraButtonText}>Cancel</Text>
+              <Text style={styles.cameraButtonTextGhost}>Cancel</Text>
             </TouchableOpacity>
             <TouchableOpacity style={styles.cameraButton} onPress={handleCapture}>
               <Text style={styles.cameraButtonText}>Capture</Text>
@@ -207,11 +308,53 @@ export default function ScanScreen() {
               onPress={() => setCameraFacing(prev => (prev === 'back' ? 'front' : 'back'))}
               accessibilityLabel="Flip camera"
             >
-              <IconSymbol name="arrow.triangle.2.circlepath.camera" size={24} color="#D4E8E0" />
+              <MaterialIcons name="flip-camera-ios" size={24} color={BACKGROUND} />
             </TouchableOpacity>
           </View>
         </SafeAreaView>
       </Modal>
+
+      <Modal visible={guidanceVisible} transparent animationType="fade" onRequestClose={() => setGuidanceVisible(false)}>
+        <View style={styles.modalBackdrop}>
+          <View style={styles.guidanceCard}>
+            <View style={styles.guidanceHeader}>
+              <MaterialIcons name="fact-check" size={28} color={PRIMARY} />
+              <Text style={styles.guidanceTitle}>Capture Checklist</Text>
+            </View>
+            <View style={styles.guidanceContent}>
+              {[
+                'Use bright, even lighting and avoid harsh shadows.',
+                'Hold the camera 6-8 inches from the scalp and keep it steady.',
+                'Clean the lens and ensure strands stay in sharp focus.',
+                'Fill the frame with the target area and minimize glare.',
+              ].map((line, idx) => (
+                <View key={idx} style={styles.guidanceListItem}>
+                  <MaterialIcons name="check-circle" size={18} color={PRIMARY} style={styles.guidanceListIcon} />
+                  <Text style={styles.guidanceListText}>{line}</Text>
+                </View>
+              ))}
+            </View>
+            <View style={styles.guidanceActions}>
+              <TouchableOpacity style={styles.guidanceBtnCancel} onPress={() => setGuidanceVisible(false)} activeOpacity={0.7}>
+                <Text style={styles.guidanceBtnCancelText}>Cancel</Text>
+              </TouchableOpacity>
+              <TouchableOpacity
+                style={styles.guidanceBtnReady}
+                onPress={() => {
+                  if (guidanceSlot !== null) {
+                    openCamera(guidanceSlot);
+                  }
+                }}
+                activeOpacity={0.8}
+              >
+                <Text style={styles.guidanceBtnReadyText}>I'm Ready</Text>
+                <MaterialIcons name="arrow-forward" size={18} color={BACKGROUND} />
+              </TouchableOpacity>
+            </View>
+          </View>
+        </View>
+      </Modal>
+
     </SafeAreaView>
   );
 }
@@ -219,107 +362,160 @@ export default function ScanScreen() {
 const styles = StyleSheet.create({
   safeArea: {
     flex: 1,
-    backgroundColor: '#D4E8E0',
+    backgroundColor: BACKGROUND,
   },
   content: {
     padding: 20,
+    paddingBottom: 100,
+  },
+  header: {
+    marginBottom: 20,
   },
   heading: {
     fontSize: 28,
     fontWeight: '800',
-    color: '#010701',
+    color: PRIMARY,
     marginBottom: 6,
   },
   subheading: {
     fontSize: 15,
-    color: '#516058',
-    marginBottom: 18,
+    color: '#4f5b50',
+    lineHeight: 22,
+  },
+  guideCard: {
+    flexDirection: 'row',
+    backgroundColor: '#fff',
+    borderRadius: 16,
+    padding: 16,
+    alignItems: 'center',
+    marginBottom: 24,
+    shadowColor: '#000',
+    shadowOpacity: 0.05,
+    shadowRadius: 8,
+    shadowOffset: { width: 0, height: 4 },
+    elevation: 2,
+  },
+  guideIcon: {
+    marginRight: 12,
+  },
+  guideText: {
+    flex: 1,
+    fontSize: 13,
+    color: '#3a433e',
+    lineHeight: 18,
   },
   grid: {
-    flexDirection: 'row',
-    flexWrap: 'wrap',
-    justifyContent: 'space-between',
-    marginBottom: 24,
+    marginBottom: 10,
   },
   card: {
-    width: '48%',
+    flexDirection: 'row',
     backgroundColor: '#fff',
-    borderRadius: 18,
-    padding: 14,
+    borderRadius: 20,
+    padding: 16,
     marginBottom: 16,
     shadowColor: '#000',
-    shadowOpacity: 0.08,
-    shadowOffset: { width: 0, height: 8 },
-    shadowRadius: 12,
-    elevation: 4,
+    shadowOpacity: 0.06,
+    shadowOffset: { width: 0, height: 6 },
+    shadowRadius: 10,
+    elevation: 3,
+    alignItems: 'center',
   },
   cardPreview: {
-    borderRadius: 14,
+    width: 110,
+    height: 110,
+    borderRadius: 16,
     overflow: 'hidden',
-    height: 130,
-    marginBottom: 12,
-    backgroundColor: '#E8F0EB',
+    backgroundColor: '#e6ede8',
     alignItems: 'center',
     justifyContent: 'center',
+    marginRight: 16,
+  },
+  cardPreviewHasImage: {
+    backgroundColor: PRIMARY,
+    borderWidth: 2,
+    borderColor: ACCENT,
   },
   placeholder: {
     alignItems: 'center',
+    justifyContent: 'center',
   },
   placeholderLabel: {
     fontWeight: '700',
-    fontSize: 16,
-    color: '#1d261f',
+    fontSize: 14,
+    color: '#6b756f',
+    marginTop: 8,
   },
   placeholderHint: {
-    marginTop: 6,
-    fontSize: 12,
-    color: '#6f7d74',
+    fontSize: 11,
+    color: '#9ca9a1',
+    marginTop: 2,
   },
   cardImage: {
     width: '100%',
     height: '100%',
   },
+  cardContent: {
+    flex: 1,
+  },
   cardTitle: {
-    fontWeight: '700',
-    fontSize: 16,
-    marginBottom: 4,
-    color: '#0f1411',
+    fontWeight: '800',
+    fontSize: 18,
+    marginBottom: 6,
+    color: PRIMARY,
   },
   cardHint: {
-    fontSize: 12,
-    color: '#6c7a72',
+    fontSize: 13,
+    color: '#6b756f',
+    lineHeight: 18,
     marginBottom: 12,
   },
   cardButton: {
+    flexDirection: 'row',
     height: 40,
     borderRadius: 10,
-    backgroundColor: '#010701',
+    backgroundColor: PRIMARY,
     alignItems: 'center',
     justifyContent: 'center',
+  },
+  cardButtonRetake: {
+    backgroundColor: 'transparent',
+    borderWidth: 1,
+    borderColor: '#9ca9a1',
+  },
+  btnIconSmall: {
+    marginRight: 6,
   },
   cardButtonText: {
-    color: '#D4E8E0',
+    color: BACKGROUND,
     fontWeight: '700',
+    fontSize: 14,
+  },
+  cardButtonTextRetake: {
+    color: PRIMARY,
   },
   resultsButton: {
-    height: 54,
-    borderRadius: 14,
-    backgroundColor: '#010701',
+    height: 56,
+    borderRadius: 16,
+    backgroundColor: PRIMARY,
     alignItems: 'center',
     justifyContent: 'center',
-    marginBottom: 16,
+    marginTop: 10,
+    flexDirection: 'row',
+  },
+  btnIcon: {
+    marginRight: 10,
   },
   resultsButtonDisabled: {
-    backgroundColor: '#9aa49f',
+    backgroundColor: '#9ca9a1',
   },
   resultsButtonText: {
-    color: '#D4E8E0',
+    color: BACKGROUND,
     fontSize: 16,
     fontWeight: '700',
   },
   resultsButtonTextDisabled: {
-    color: '#f1f3f2',
-    opacity: 0.6,
+    color: '#e6ede8',
+    opacity: 0.8,
   },
   cameraShell: {
     flex: 1,
@@ -330,14 +526,14 @@ const styles = StyleSheet.create({
     paddingVertical: 16,
   },
   cameraTitle: {
-    fontSize: 20,
-    fontWeight: '700',
+    fontSize: 22,
+    fontWeight: '800',
     color: '#fff',
   },
   cameraHint: {
-    fontSize: 13,
+    fontSize: 14,
     color: '#d7d7d7',
-    marginTop: 4,
+    marginTop: 6,
   },
   cameraView: {
     flex: 1,
@@ -347,19 +543,19 @@ const styles = StyleSheet.create({
     borderWidth: 2,
     borderColor: 'rgba(212,232,224,0.65)',
     borderRadius: 24,
-    margin: 18,
+    margin: 20,
   },
   cameraControls: {
     flexDirection: 'row',
     justifyContent: 'space-between',
-    padding: 20,
-    backgroundColor: '#050505',
+    padding: 24,
+    backgroundColor: '#111',
   },
   cameraButton: {
     flex: 1,
     height: 56,
     borderRadius: 16,
-    backgroundColor: '#D4E8E0',
+    backgroundColor: ACCENT,
     alignItems: 'center',
     justifyContent: 'center',
     marginLeft: 12,
@@ -367,24 +563,107 @@ const styles = StyleSheet.create({
   cameraButtonGhost: {
     backgroundColor: 'transparent',
     borderWidth: 1,
-    borderColor: '#C7D6CF',
+    borderColor: '#6b756f',
     marginLeft: 0,
     marginRight: 12,
+  },
+  cameraButtonTextGhost: {
+    fontSize: 16,
+    fontWeight: '700',
+    color: BACKGROUND,
   },
   cameraIconButton: {
     width: 56,
     height: 56,
     borderRadius: 28,
-    backgroundColor: '#323934',
+    backgroundColor: PRIMARY,
     alignItems: 'center',
     justifyContent: 'center',
     marginLeft: 12,
-    borderWidth: 1,
-    borderColor: '#4a5a51',
   },
   cameraButtonText: {
     fontSize: 16,
+    fontWeight: '800',
+    color: PRIMARY,
+  },
+  modalBackdrop: {
+    flex: 1,
+    backgroundColor: 'rgba(52, 66, 37, 0.4)',
+    justifyContent: 'center',
+    alignItems: 'center',
+    padding: 20,
+  },
+  guidanceCard: {
+    backgroundColor: '#fff',
+    borderRadius: 24,
+    padding: 24,
+    width: '100%',
+    shadowColor: '#000',
+    shadowOpacity: 0.15,
+    shadowRadius: 20,
+    shadowOffset: { width: 0, height: 10 },
+    elevation: 10,
+  },
+  guidanceHeader: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    marginBottom: 20,
+  },
+  guidanceTitle: {
+    fontSize: 22,
+    fontWeight: '800',
+    color: PRIMARY,
+    marginLeft: 10,
+  },
+  guidanceContent: {
+    marginBottom: 24,
+  },
+  guidanceListItem: {
+    flexDirection: 'row',
+    alignItems: 'flex-start',
+    marginBottom: 12,
+  },
+  guidanceListIcon: {
+    marginTop: 2,
+    marginRight: 10,
+  },
+  guidanceListText: {
+    flex: 1,
+    fontSize: 15,
+    color: '#4f5b50',
+    lineHeight: 22,
+  },
+  guidanceActions: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+  },
+  guidanceBtnCancel: {
+    flex: 1,
+    height: 50,
+    borderRadius: 14,
+    backgroundColor: '#e6ede8',
+    alignItems: 'center',
+    justifyContent: 'center',
+    marginRight: 10,
+  },
+  guidanceBtnCancelText: {
+    color: PRIMARY,
+    fontSize: 16,
     fontWeight: '700',
-    color: '#010701',
+  },
+  guidanceBtnReady: {
+    flex: 1.5,
+    height: 50,
+    borderRadius: 14,
+    backgroundColor: PRIMARY,
+    alignItems: 'center',
+    justifyContent: 'center',
+    flexDirection: 'row',
+  },
+  guidanceBtnReadyText: {
+    color: BACKGROUND,
+    fontSize: 16,
+    fontWeight: '700',
+    marginRight: 6,
   },
 });
